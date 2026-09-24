@@ -80,6 +80,7 @@ def init_db():
                 statement = statement.strip()
                 if statement:
                     cur.execute(statement)
+            cur.execute("UPDATE customers SET status='inactive' WHERE status='deleted'")
         con.commit()
 def to_pymysql(sql):
     return sql.replace('%', '%%').replace('?', '%s')

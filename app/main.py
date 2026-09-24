@@ -5,7 +5,7 @@ from pydantic import BaseModel
 from . import db
 from .pools import initialize_pools, refresh_statuses
 from .importer import import_excel
-from .fortigate import refresh_fortigate_cache, action_plan, FortiGateClient, apply_or_dry_run, FortiGateError
+from .fortigate import refresh_fortigate_cache, action_plan, FortiGateClient, apply_or_dry_run, FortiGateError, collect_fortigate_dhcp_cache
 from .reports import build_report
 from .ruckus import collect_ruckus_cache
 # main.py
@@ -19,7 +19,8 @@ fg = FortiGateClient()
 
 CACHE = {
     "ruckus_switches": [],
-    "smartzone_dpsks": []
+    "smartzone_dpsks": [],
+    "fortigate_dhcp": []
 }
 
 try:
@@ -30,6 +31,10 @@ try:
     CACHE["smartzone_dpsks"] = collect_smartzone_cache()
 except Exception as e:
     print("SmartZone preload failed:", e)
+try:
+    CACHE["fortigate_dhcp"] = collect_fortigate_dhcp_cache()
+except Exception as e:
+    print("FortiGate DHCP preload failed:", e)
     
     
 INFRA_VLANS = set(range(191, 200)) | {900}
@@ -168,7 +173,7 @@ td,th{
     text-align:left
 }
 
-tr.deleted{
+tr.inactive{
     color:#888;
     background:#f1f5f9
 }
@@ -279,8 +284,8 @@ pre{
 </div>
 
 <div id="customersTab" class="tab-content" style="display:none">
-    <div class="card">
-        <h2>Add / Edit Customer</h2>
+    <div class="card" id="editCustomerCard" style="display:none">
+        <h2>Edit Customer</h2>
             <input id="cid" placeholder="ID for edit only">
             <input id="licensee" placeholder="Licensee">
             <input id="legal" placeholder="Legal Name">
@@ -290,11 +295,11 @@ pre{
             <select id="fgif"></select>
             <input id="notes" placeholder="Notes">
             <button onclick="saveCustomer()">
-                Add / Save Edit
+                Save Edit
             </button>
             <button class="gray"
-                    onclick="clearForm()">
-                Clear Add Form
+                    onclick="cancelEdit()">
+                Cancel
             </button>
     </div>
 
@@ -349,7 +354,11 @@ pre{
         <button onclick="loadFg()">
             Customer vs FG Interfaces
         </button>
+        <button onclick="loadDhcp()">
+            Customer vs DHCP
+        </button>
         <div id="fg"></div>
+        <div id="dhcpReport"></div>
     </div>
     <div class="card">
         <h2>FortiGate Reconciliation</h2>
@@ -448,7 +457,7 @@ pre{
         for(let row of rows){
             
             h += '<tr class="' +
-                (row.status === 'deleted' ? 'deleted' : '')
+                (row.status === 'inactive' ? 'inactive' : '')
                 + '">';
 
             for (let k of keys) {
@@ -499,7 +508,6 @@ pre{
             }
                 
             if(actions)h+=`<td><button onclick="editRow(${row.id})">Edit</button>
-            <button class="red" onclick="delCustomer(${row.id})">Delete</button>
             </td>`;
             h+='</tr>'
          }
@@ -607,7 +615,7 @@ async function loadDashboard(){
 	     `<div class="dashcard">
 		  <h3>Customers</h3>
 		  <div class="dashvalue">${d.customers.active}</div>
-		  <div class="dashdetail">Active | ${d.customers.deleted} deleted | ${d.customers.total} total</div></div>
+		  <div class="dashdetail">Active | ${d.customers.inactive} inactive | ${d.customers.total} total</div></div>
 		  <div class="dashcard">
 		  <h3>Booths</h3>
 		  <div class="dashvalue">${d.booths.used} / ${d.booths.total}</div>
@@ -833,9 +841,10 @@ function editRow(id){
     setSelect(vlan,r.vlan_id);
     setSelect(subnet,r.subnet_cidr);
     setSelect(fgif,r.fortigate_interface);notes.value=r.notes||'';
+    editCustomerCard.style.display='';
     window.scrollTo({top:0,behavior:'smooth'})
     }
-    
+
 function clearForm(){
     cid.value='';
     licensee.value='';
@@ -846,21 +855,21 @@ function clearForm(){
     fgif.value='';
     notes.value=''
     }
-    
-async function saveCustomer(){
-    let payload={licensee:licensee.value,legal_name:legal.value,booth_group:booth.value||null,vlan_id:vlan.value?Number(vlan.value):null,subnet_cidr:subnet.value||null,fortigate_interface:fgif.value||null,notes:notes.value};let id=cid.value.trim();
-    let url=id?'/api/customers/'+id:'/api/customers';
-    let method=id?'PUT':'POST';alert(JSON.stringify(await j(url,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})));
+
+function cancelEdit(){
     clearForm();
+    editCustomerCard.style.display='none';
+    }
+
+async function saveCustomer(){
+    let id=cid.value.trim();
+    if(!id)return;
+    let payload={licensee:licensee.value,legal_name:legal.value,booth_group:booth.value||null,vlan_id:vlan.value?Number(vlan.value):null,subnet_cidr:subnet.value||null,fortigate_interface:fgif.value||null,notes:notes.value};
+    alert(JSON.stringify(await j('/api/customers/'+id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})));
+    cancelEdit();
     refreshAll()
     }
-    
-async function delCustomer(id){
-    if(!confirm('Delete customer assignment '+id+'?'))return;
-    alert(JSON.stringify(await j('/api/customers/'+id,{method:'DELETE'})));
-    refreshAll()
-    }
-    
+
 async function fgRefresh(){
     fg.innerHTML='<p>Loading...</p>';
     fg.innerHTML='<pre>'+JSON.stringify(await j('/api/fortigate/refresh',{method:'POST'}),null,2)+'</pre>';
@@ -869,6 +878,10 @@ async function fgRefresh(){
     
 async function loadFg(){
     fg.innerHTML=table(await j('/api/fortigate/report'))
+    }
+
+async function loadDhcp(){
+    dhcpReport.innerHTML=table(await j('/api/fortigate/dhcp-report'))
     }
     
 async function loadReconciliation(){
@@ -1007,7 +1020,7 @@ def dashboard():
     return {
         "customers": {
             "active": customer_map.get("active", 0),
-            "deleted": customer_map.get("deleted", 0),
+            "inactive": customer_map.get("inactive", 0),
             "total": sum(customer_map.values()),
         },
         "booths": {
@@ -1219,7 +1232,21 @@ def customers():
         row["dpsk_count"] = dpsk_count
         row["dpsk_linked"] = "Yes" if dpsk_count else "No"
 
- 
+    #
+    # Attach DHCP lease count to every customer (matched by FortiGate interface)
+    #
+    dhcp_data = CACHE.get("fortigate_dhcp", [])
+    dhcp_count_by_iface = {}
+    for lease in dhcp_data:
+        iface = lease.get("interface")
+        if not iface:
+            continue
+        dhcp_count_by_iface[iface] = dhcp_count_by_iface.get(iface, 0) + 1
+
+    for row in rows:
+        row["dhcp_count"] = dhcp_count_by_iface.get(row.get("fortigate_interface"), 0)
+
+
     for row in rows[:20]:
         booth_group = row.get("booth_group") or ""
         booths = [
@@ -1255,6 +1282,8 @@ def customers():
 
             "dpsk_count": row["dpsk_count"],
             "dpsk_linked": row["dpsk_linked"],
+
+            "dhcp_count": row["dhcp_count"],
 
             "ruckus_switch": row["ruckus_switch"],
             "ruckus_port": row["ruckus_port"],
@@ -1318,7 +1347,7 @@ def edit_customer(customer_id:int,p:CustomerPayload):
     db.execute("UPDATE customers SET licensee=?,legal_name=?,booth_group=?,vlan_id=?,subnet_cidr=?,fortigate_interface=?,notes=?,status='active',updated_at=CURRENT_TIMESTAMP WHERE id=?",(p.licensee,p.legal_name,p.booth_group,p.vlan_id,p.subnet_cidr,p.fortigate_interface,p.notes,customer_id)); refresh_statuses(); db.audit('customer_edit',str(customer_id),p.model_dump_json(),'ok'); return {'id':customer_id,'status':'updated'}
 @app.delete('/api/customers/{customer_id}')
 def delete_customer(customer_id:int):
-    db.execute("UPDATE customers SET status='deleted',updated_at=CURRENT_TIMESTAMP WHERE id=?",(customer_id,)); refresh_statuses(); db.audit('customer_delete',str(customer_id),None,'marked deleted'); return {'id':customer_id,'status':'marked deleted'}
+    db.execute("UPDATE customers SET status='inactive',updated_at=CURRENT_TIMESTAMP WHERE id=?",(customer_id,)); refresh_statuses(); db.audit('customer_delete',str(customer_id),None,'marked inactive'); return {'id':customer_id,'status':'marked inactive'}
 @app.post('/api/fortigate/refresh')
 def fg_refresh():
     #try: return refresh_fortigate_cache()
@@ -1326,6 +1355,8 @@ def fg_refresh():
         pepe = refresh_fortigate_cache()
         interfaces = fg.get_interfaces()
         policies = fg.get_policies()
+        CACHE["fortigate_dhcp"] = collect_fortigate_dhcp_cache()
+        pepe['dhcp_leases'] = len(CACHE["fortigate_dhcp"])
         return pepe
     except FortiGateError as e: raise HTTPException(status_code=400,detail=str(e))
     
@@ -1718,11 +1749,46 @@ def fg_report():
             )
 
 
-            r["internet_policy_result"] = result      
- 
+            r["internet_policy_result"] = result
+
     return rows
-  
-    
+
+@app.get('/api/fortigate/dhcp-report')
+def fg_dhcp_report():
+    dhcp_by_iface = {}
+    for lease in CACHE.get("fortigate_dhcp", []):
+        iface = lease.get("interface")
+        if not iface:
+            continue
+        dhcp_by_iface.setdefault(iface, []).append(lease)
+
+    rows = db.rows("""
+        SELECT
+            c.licensee,
+            c.booth_group,
+            c.vlan_id,
+            c.subnet_cidr,
+            c.fortigate_interface
+        FROM customers c
+        WHERE c.status='active'
+        ORDER BY c.licensee
+    """)
+
+    out = []
+    for r in rows:
+        leases = dhcp_by_iface.get(r.get("fortigate_interface"), [])
+        out.append({
+            "licensee": r["licensee"],
+            "booth_group": r["booth_group"],
+            "vlan_id": r["vlan_id"],
+            "subnet_cidr": r["subnet_cidr"],
+            "fortigate_interface": r["fortigate_interface"],
+            "dhcp_count": len(leases),
+            "dhcp_ips": ", ".join(l.get("ip") or "" for l in leases)
+        })
+    return out
+
+
 @app.post('/api/fortigate/toggle')
 def fg_toggle(p:TogglePayload):
     plans=[action_plan('interface',p.interface_name,enable=p.enable)]

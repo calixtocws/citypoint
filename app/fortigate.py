@@ -16,6 +16,7 @@ class FortiGateClient:
         except Exception: return {'raw':r.text}
     def get_interfaces(self): return self.request('GET','/api/v2/cmdb/system/interface')
     def get_policies(self): return self.request('GET','/api/v2/cmdb/firewall/policy')
+    def get_dhcp_leases(self): return self.request('GET','/api/v2/monitor/system/dhcp')
     def put(self,path,payload): return self.request('PUT',path,payload)
 def results(x): return x.get('results',[]) if isinstance(x,dict) and isinstance(x.get('results'),list) else []
 def ip_to_cidr(ip_raw):
@@ -37,6 +38,16 @@ def refresh_fortigate_cache():
         cidr,gw=ip_to_cidr(i.get('ip')); p=bysrc.get(name,{})
         db.execute("REPLACE INTO fortigate_interfaces(name,vlan_id,cidr,gateway,ip_raw,policy_id,policy_name,policy_status,interface_status,raw_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (name,i.get('vlanid'),cidr,gw,i.get('ip'),str(p.get('policyid','')),p.get('name',''),p.get('status',''),i.get('status',''),json.dumps(i)))
     return {'interfaces':len(ifaces),'sdwan_policies':len(bysrc)}
+def collect_fortigate_dhcp_cache():
+    c=FortiGateClient(); leases=results(c.get_dhcp_leases())
+    return [{
+        'interface': l.get('interface'),
+        'ip': l.get('ip'),
+        'mac': l.get('mac'),
+        'hostname': l.get('hostname'),
+        'expire_time': l.get('expire_time'),
+        'status': l.get('status'),
+    } for l in leases]
 def action_plan(kind,interface_name,policy_id=None,enable=True):
     if kind=='interface': return {'method':'PUT','path':f'/api/v2/cmdb/system/interface/{interface_name}','payload':{'status':'up' if enable else 'down'}}
     if kind=='policy': return {'method':'PUT','path':f'/api/v2/cmdb/firewall/policy/{policy_id}','payload':{'status':'enable' if enable else 'disable'}}
