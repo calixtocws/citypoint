@@ -801,6 +801,7 @@ async function refreshAll(){
     await loadDropdowns();
     await loadCustomers();
     await loadObjects();
+    await loadDpskSummary();
 
     }
 
@@ -1077,6 +1078,16 @@ def objects():
     refresh_statuses(); return {'booths':db.rows("SELECT b.booth_group,b.status,GROUP_CONCAT(c.licensee SEPARATOR ', ') AS used_by FROM booths b LEFT JOIN customers c ON c.booth_group=b.booth_group AND c.status='active' GROUP BY b.booth_group,b.status ORDER BY b.booth_group"),'vlans':db.rows("SELECT v.vlan_id,v.status,GROUP_CONCAT(c.licensee SEPARATOR ', ') AS used_by FROM vlans v LEFT JOIN customers c ON c.vlan_id=v.vlan_id AND c.status='active' GROUP BY v.vlan_id,v.status ORDER BY v.vlan_id"),'subnets':db.rows("SELECT s.cidr,s.gateway,s.mask,s.status,GROUP_CONCAT(c.licensee SEPARATOR ', ') AS used_by FROM subnets s LEFT JOIN customers c ON c.subnet_cidr=s.cidr AND c.status='active' GROUP BY s.cidr,s.gateway,s.mask,s.status ORDER BY s.cidr")}
 
 
+def refresh_dpsk_cache():
+    CACHE["smartzone_dpsks"] = collect_smartzone_cache()
+    return len(CACHE["smartzone_dpsks"])
+
+@app.get("/api/dpsks/refresh")
+def dpsk_refresh():
+    return {
+        "records": refresh_dpsk_cache()
+    }
+
 @app.get("/api/dpsks/{vlan}")
 def api_dpsk_vlan(vlan: int):
     dpsks = CACHE.get("smartzone_dpsks", [])
@@ -1298,16 +1309,6 @@ def customers():
 
     return final_rows
     #return rows
-
-def refresh_dpsk_cache():
-    CACHE["smartzone_dpsks"] = collect_smartzone_cache()
-    return len(CACHE["smartzone_dpsks"])
-
-@app.get("/api/dpsks/refresh")
-def dpsk_refresh():
-    return {
-        "records": refresh_dpsk_cache()
-    }
 
 def validate_unique_assignment(p: CustomerPayload, exclude_customer_id: int | None = None):
     """Hard-stop duplicate active booth, VLAN, or subnet assignments."""
