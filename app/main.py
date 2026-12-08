@@ -12,7 +12,45 @@ from .ruckus import collect_ruckus_cache
 from app.smartzone import (
     collect_smartzone_cache
 )
-app=FastAPI(title='CityPoint CMDB v3'); db.init_db(); initialize_pools(); refresh_statuses()
+import threading, time
+from starlette.concurrency import run_in_threadpool
+
+# DB init is retried lazily so the app can boot while MySQL is unreachable.
+_db_ready = False
+_db_lock = threading.Lock()
+_db_last_try = 0.0
+DB_RETRY_SECONDS = 15
+
+
+def ensure_db(force=False):
+    global _db_ready, _db_last_try
+    if _db_ready:
+        return True
+    with _db_lock:
+        if _db_ready:
+            return True
+        now = time.monotonic()
+        if not force and now - _db_last_try < DB_RETRY_SECONDS:
+            return False
+        _db_last_try = now
+        try:
+            db.init_db(); initialize_pools(); refresh_statuses()
+            _db_ready = True
+            print("Database initialized", flush=True)
+        except Exception as e:
+            print(f"Database init failed (will retry on next request): {e}", flush=True)
+    return _db_ready
+
+
+app=FastAPI(title='CityPoint CMDB v3')
+ensure_db(force=True)
+
+
+@app.middleware("http")
+async def _ensure_db_middleware(request, call_next):
+    if not _db_ready:
+        await run_in_threadpool(ensure_db)
+    return await call_next(request)
 
 
 fg = FortiGateClient()

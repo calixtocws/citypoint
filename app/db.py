@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 """
 _pool = PooledDB(
     creator=pymysql,
-    mincached=1,
+    mincached=0,
     maxcached=5,
     maxconnections=20,
     blocking=True,
