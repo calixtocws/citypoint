@@ -490,7 +490,7 @@ pre{
     function table(rows,actions=false){
         if(!rows||!rows.length)
         return '<p>No data</p>';
-        let keys=Object.keys(rows[0]);
+        let keys=Object.keys(rows[0]).filter(k=>!k.startsWith('_'));
         let h='<table><tr>'+keys.map(k=>'<th>'+esc(k)+'</th>').join('')+(actions?'<th>Operations</th>':'')+'</tr>';
         for(let row of rows){
             
@@ -538,6 +538,13 @@ pre{
                             </span>
                         </td>
                     `;
+
+                } else if (k === 'fortigate_interface' && value && row._fg_vlan != null) {
+
+                    let mismatch = row.vlan_id != null && String(row.vlan_id) !== String(row._fg_vlan);
+                    h += `<td>${esc(value)} <span style="color:${mismatch ? '#dc2626' : '#6b7280'}"`
+                        + (mismatch ? ` title="Customer VLAN ${esc(row.vlan_id)} differs from FortiGate VLAN"` : '')
+                        + `>(${esc(row._fg_vlan)})</span></td>`;
 
                 } else {
 
@@ -1319,6 +1326,11 @@ def customers():
             )            
     
     
+    fg_vlans = {
+        r["name"]: r["vlan_id"]
+        for r in db.rows("SELECT name, vlan_id FROM fortigate_interfaces")
+    }
+
     final_rows = []
 
     for row in rows:
@@ -1341,6 +1353,8 @@ def customers():
 
             "fortigate_interface":
                 row["fortigate_interface"],
+            "_fg_vlan":
+                fg_vlans.get(row["fortigate_interface"] or "") or None,
 
             "status": row["status"]
         })
