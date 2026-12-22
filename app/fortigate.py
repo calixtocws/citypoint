@@ -48,8 +48,8 @@ def refresh_fortigate_cache():
         pname=', '.join(p['name'] for p in ps)[:255]
         pstatus=','.join(p['status'] for p in ps)[:64]
         db.execute("REPLACE INTO fortigate_interfaces(name,vlan_id,cidr,gateway,ip_raw,policy_id,policy_name,policy_status,interface_status,raw_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (name,i.get('vlanid'),cidr,gw,i.get('ip'),pid,pname,pstatus,i.get('status',''),json.dumps(i)))
-    from .pools import sync_vlans_from_fortigate, refresh_statuses
-    sync_vlans_from_fortigate(); refresh_statuses()
+    from .pools import sync_vlans_from_fortigate, sync_subnets_from_fortigate, refresh_statuses
+    sync_vlans_from_fortigate(); sync_subnets_from_fortigate(); refresh_statuses()
     return {'interfaces':len(ifaces),'sdwan_policies':sum(len(v) for v in bysrc.values())}
 def collect_fortigate_dhcp_cache():
     c=FortiGateClient(); leases=results(c.get_dhcp_leases())

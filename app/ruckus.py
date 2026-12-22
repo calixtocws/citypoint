@@ -1,4 +1,5 @@
 from urllib import response
+import re
 
 import paramiko
 
@@ -85,16 +86,23 @@ def collect_ruckus_cache():
         try:
             client.connect()
             output = client.run("show interfaces brief")
+            name = parse_hostname(output) or sw["name"]
             results.extend(
                 parse_interfaces(
                     output,
-                    sw["name"]
+                    name
                 )
             )
         finally:
             client.close()
 
     return results            
+
+def parse_hostname(output):
+    """Hostname from the ICX CLI prompt, e.g. 'SSH@CityP-C09-Sw07#'."""
+    m = re.search(r"(?:SSH|telnet)@([^\s#>]+)[#>]", output or "")
+    return m.group(1) if m else None
+
 
 def parse_interfaces(output, switch_name):
     interfaces = []

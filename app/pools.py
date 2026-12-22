@@ -11,10 +11,29 @@ def generated_subnets():
 def sync_vlans_from_fortigate():
     """Add every VLAN ID seen on cached FortiGate interfaces to the VLAN pool."""
     db.execute("INSERT IGNORE INTO vlans(vlan_id,status) SELECT DISTINCT vlan_id,'available' FROM fortigate_interfaces WHERE vlan_id IS NOT NULL AND vlan_id>0")
+def sync_subnets_from_fortigate():
+    """Add subnets of customer VLAN interfaces on the FortiGate to the subnet pool.
+    Skips non-VLAN interfaces (WAN, mgmt, fortilink, ports) and infrastructure VLANs."""
+    for r in db.rows(
+        "SELECT DISTINCT cidr, gateway FROM fortigate_interfaces "
+        "WHERE cidr IS NOT NULL AND cidr<>'' AND vlan_id > 0 "
+        "AND vlan_id NOT BETWEEN 191 AND 199 AND vlan_id <> 900"
+    ):
+        try:
+            net = ipaddress.ip_network(r["cidr"], strict=False)
+        except ValueError:
+            continue
+        if net.version != 4 or not 16 <= net.prefixlen <= 30:
+            continue
+        db.execute(
+            "INSERT IGNORE INTO subnets(cidr,gateway,mask,status) VALUES (?, ?, ?, 'available')",
+            (str(net), r["gateway"] or first_usable(str(net)), str(net.netmask)),
+        )
 def initialize_pools():
     for vlan in list(range(190,200))+list(range(300,351)):
         db.execute("INSERT IGNORE INTO vlans(vlan_id,status) VALUES (?, 'available')", (vlan,))
     sync_vlans_from_fortigate()
+    sync_subnets_from_fortigate()
     for cidr in generated_subnets():
         db.execute("INSERT IGNORE INTO subnets(cidr,gateway,mask,status) VALUES (?, ?, ?, 'available')", (cidr, first_usable(cidr), mask(cidr)))
 def refresh_statuses():

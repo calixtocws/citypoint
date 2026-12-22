@@ -10,7 +10,11 @@ from .reports import build_report
 from .ruckus import collect_ruckus_cache
 # main.py
 from app.smartzone import (
-    collect_smartzone_cache
+    collect_smartzone_cache,
+    SmartZoneClient,
+    create_smartzone_dpsk,
+    generate_passphrase,
+    sanitize_username,
 )
 import threading, time
 from starlette.concurrency import run_in_threadpool
@@ -191,6 +195,26 @@ input,select{
     min-width:150px
 }
 
+textarea{
+    padding:6px;
+    border:1px solid #bbb;
+    border-radius:4px;
+    font:inherit
+}
+
+.formgrid{
+    display:grid;
+    grid-template-columns:170px minmax(260px,520px);
+    gap:6px 12px;
+    align-items:center;
+    margin-bottom:10px
+}
+.formgrid label{font-weight:bold;color:#334155}
+.formgrid input[readonly]{background:#f1f5f9;color:#334155}
+.formgrid input.down{border:2px solid #dc2626;background:#fee2e2;color:#991b1b;font-weight:bold}
+.warnbox{background:#fef3c7;border:1px solid #f59e0b;color:#92400e;padding:8px 12px;border-radius:6px;margin:6px 0;max-width:700px}
+.dangerbox{background:#fee2e2;border:1px solid #dc2626;color:#991b1b;padding:8px 12px;border-radius:6px;margin:6px 0;max-width:700px;font-weight:bold}
+
 table{
     border-collapse:collapse;
     width:100%;
@@ -322,36 +346,77 @@ pre{
 </div>
 
 <div id="customersTab" class="tab-content" style="display:none">
-    <div class="card" id="editCustomerCard" style="display:none">
-        <h2>Edit Customer</h2>
-            <input id="cid" placeholder="ID for edit only">
-            <input id="licensee" placeholder="Licensee">
-            <input id="legal" placeholder="Legal Name">
-            <select id="booth"></select>
-            <select id="vlan"></select>
-            <select id="subnet"></select>
-            <select id="fgif"></select>
-            <input id="notes" placeholder="Notes">
-            <button onclick="saveCustomer()">
-                Save Edit
-            </button>
-            <button class="gray"
-                    onclick="cancelEdit()">
-                Cancel
-            </button>
-    </div>
-
     <div class="card">
         <h2>Customer List</h2>
         <input
             id="customerSearch"
             placeholder="Search customer / booth / vlan / subnet"
             onkeyup="filterCustomers()">
+        <select id="fDpsk" onchange="filterCustomers()" title="DPSK">
+            <option value="">DPSK: all</option>
+            <option value="none">DPSK: none assigned</option>
+        </select>
+        <select id="fSwitch" onchange="filterCustomers()" title="Switch port">
+            <option value="">Switch port: all</option>
+            <option value="unassigned">Switch port: not assigned</option>
+            <option value="down">Switch port: down</option>
+        </select>
+        <select id="fFg" onchange="filterCustomers()" title="FortiGate interface">
+            <option value="">FortiGate interface: all</option>
+            <option value="unassigned">FortiGate interface: not assigned</option>
+            <option value="inactive">FortiGate interface: inactive</option>
+        </select>
+        <button class="gray" onclick="clearCustomerFilters()">Clear</button>
+        <button onclick="exportCustomers()">Export Excel</button>
+        <span id="customerCount" class="dashdetail"></span>
         <div id="customers"></div>
     </div>
 </div>
 
+<div id="customerEditTab" style="display:none">
+    <div class="card">
+        <h2>Edit Customer</h2>
+        <div class="formgrid">
+            <label for="cid">ID</label>
+            <input id="cid" readonly>
+            <label for="licensee">Licensee</label>
+            <input id="licensee">
+            <label for="legal">Legal name</label>
+            <input id="legal">
+            <label for="booth">Booth group</label>
+            <select id="booth"></select>
+            <label for="vlan">VLAN</label>
+            <select id="vlan" onchange="applyVlan()"></select>
+            <label for="fgif">FortiGate interface</label>
+            <input id="fgif" readonly placeholder="from VLAN">
+            <label for="subnet">Subnet</label>
+            <input id="subnet" readonly placeholder="from FortiGate interface">
+            <label for="gateway">Gateway</label>
+            <input id="gateway" readonly>
+            <label for="ifstatus">Interface status</label>
+            <input id="ifstatus" readonly>
+            <label for="ifpolicy">Internet policy</label>
+            <input id="ifpolicy" readonly>
+            <label for="notes">Notes</label>
+            <textarea id="notes" rows="3"></textarea>
+        </div>
+        <div id="vlanWarning"></div>
+        <button onclick="saveCustomer()">Save</button>
+        <button class="gray" onclick="cancelEdit()">Cancel</button>
+    </div>
+</div>
+
 <div id="dpskTab" class="tab" style="display:none">
+    <div class="card" id="dpskCreateCard">
+        <h2>Create DPSKs</h2>
+        <select id="dpskVlan" onchange="dpskVlanChanged()"></select>
+        <input id="dpskUser" placeholder="Username, e.g. bkjani">
+        <input id="dpskQty" type="number" min="1" max="50" value="1" title="Quantity" style="min-width:60px;width:60px">
+        <label><input type="checkbox" id="dpskGroup" checked> Group DPSK</label>
+        <button onclick="createDpskFromForm()">Create</button>
+        <div id="dpskVlanInfo" class="dashdetail"></div>
+        <div id="dpskCreateResult"></div>
+    </div>
     <h2>DPSK Summary</h2>
     <div id="dpskSummary"></div>
     <hr>
@@ -368,6 +433,12 @@ pre{
         <button onclick="loadBooths()">
             Refresh Booths
         </button>
+        <select id="fBooth" onchange="renderBooths()">
+            <option value="">Status: all</option>
+            <option value="available">Not used</option>
+            <option value="used">Used</option>
+        </select>
+        <span id="boothCount" class="dashdetail"></span>
         <div id="boothsView"></div>
     </div>
 </div>
@@ -427,6 +498,20 @@ pre{
 
 <div id="switchesTab" class="tab-content" style="display:none;">
   <h2>Switch Inventory</h2>
+  <div style="margin-bottom:8px">
+    <select id="fSwSwitch" onchange="renderSwitches()"><option value="">Switch: all</option></select>
+    <select id="fSwLink" onchange="renderSwitches()">
+      <option value="">Link: all</option>
+      <option value="down">Link: down / disabled</option>
+      <option value="up">Link: up</option>
+    </select>
+    <select id="fSwVlan" onchange="renderSwitches()">
+      <option value="">VLAN: all</option>
+      <option value="none">No VLAN (VLAN 1 / none)</option>
+      <option value="assigned">VLAN assigned (&gt;1)</option>
+    </select>
+    <span id="switchCount" class="dashdetail"></span>
+  </div>
   <table class="grid">
     <thead>
       <tr>
@@ -539,6 +624,11 @@ pre{
                         </td>
                     `;
 
+                } else if (k === 'fortigate_interface' && !value && row._fg_from_vlan) {
+
+                    h += `<td><span style="color:#ea580c" title="Matched from VLAN ${esc(row.vlan_id)}; not saved on the customer. Edit and Save to store it.">`
+                        + `${esc(row._fg_from_vlan)} (not saved)</span></td>`;
+
                 } else if (k === 'fortigate_interface' && value && row._fg_vlan != null) {
 
                     let mismatch = row.vlan_id != null && String(row.vlan_id) !== String(row._fg_vlan);
@@ -568,28 +658,41 @@ pre{
     }
 
    
+    let switchRows=[];
     async function loadSwitches() {
-        const body =
-            document.getElementById(
-                "switchesBody"
-            );
-        const response =
-            await fetch('/api/switches');
-        const data =
-            await response.json();
-        body.innerHTML = '';
-        data.forEach(sw => {
-            body.innerHTML += `
-            <tr>
-                <td>${sw.switch}</td>
-                <td>${sw.port}</td>
-                <td>${sw.description || ''}</td>
-                <td>${sw.vlan || ''}</td>
-                <td>${sw.link || ''}</td>
-                <td>${sw.speed || ''}</td>
-            </tr>
-            `;
+        const response = await fetch('/api/switches');
+        switchRows = await response.json();
+        const names = [...new Set(switchRows.map(r => r.switch))];
+        const prev = fSwSwitch.value;
+        fSwSwitch.innerHTML = '<option value="">Switch: all</option>'
+            + names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+        fSwSwitch.value = prev;
+        renderSwitches();
+    }
+
+    function renderSwitches() {
+        const fsw = fSwSwitch.value, fl = fSwLink.value, fv = fSwVlan.value;
+        const noVlan = r => { const v = parseInt(r.vlan, 10); return !(v > 1); };
+        const rows = switchRows.filter(r => {
+            const link = (r.link || '').toLowerCase();
+            if (fsw && r.switch !== fsw) return false;
+            if (fl === 'down' && link === 'up') return false;
+            if (fl === 'up' && link !== 'up') return false;
+            if (fv === 'none' && !noVlan(r)) return false;
+            if (fv === 'assigned' && noVlan(r)) return false;
+            return true;
         });
+        switchCount.textContent = (fsw || fl || fv)
+            ? `Showing ${rows.length} of ${switchRows.length}` : `${switchRows.length} ports`;
+        switchesBody.innerHTML = rows.map(sw => `
+            <tr>
+                <td>${esc(sw.switch)}</td>
+                <td>${esc(sw.port)}</td>
+                <td>${esc(sw.description || '')}</td>
+                <td>${esc(sw.vlan || '')}</td>
+                <td>${esc(sw.link || '')}</td>
+                <td>${esc(sw.speed || '')}</td>
+            </tr>`).join('');
     }
 
 
@@ -650,6 +753,8 @@ pre{
         document.getElementById(
             "dpskSummary"
         ).innerHTML = html;
+        dpskSummaryRows = data;
+        await loadDpskCreateOptions();
     }
 
 
@@ -718,7 +823,7 @@ async function loadDpskVlan(vlan) {
             (${data.length} DPSKs)
         </h3>
         <div style="margin-bottom:10px">
-<button disabled>
+<button onclick="selectDpskVlan(${vlan})">
     Create DPSK
 </button>
             <button disabled>
@@ -770,70 +875,92 @@ async function loadDpskVlan(vlan) {
     });
 }
 
-async function createDpsk(vlan) {
+let dpskSummaryRows=[];
+async function loadDpskCreateOptions(){
+    let d=await j('/api/dropdowns');
+    if(!currentCustomers||!currentCustomers.length){ currentCustomers=await j('/api/customers'); }
+    let fgv={}; (d.fg_interfaces||[]).forEach(x=>{ if(x.vlan_id){ (fgv[x.vlan_id]=fgv[x.vlan_id]||[]).push(x.name) } });
+    let cust={}; (currentCustomers||[]).filter(c=>c.status==='active'&&c.vlan_id).forEach(c=>{ cust[c.vlan_id]=c.licensee });
+    let cnt={}; dpskSummaryRows.forEach(r=>{ cnt[r.vlan]=r.dpsk_count });
+    let vl=new Set((d.vlans||[]).map(x=>x.vlan_id)); Object.keys(cnt).forEach(v=>vl.add(Number(v)));
+    let prev=dpskVlan.value;
+    dpskVlan.innerHTML='<option value="">-- VLAN --</option>'+[...vl].sort((a,b)=>a-b).map(v=>{
+        let parts=[v, (fgv[v]||['no FG interface']).join(', ')];
+        if(cust[v]) parts.push(cust[v]);
+        return `<option value="${v}">${esc(parts.join(' — '))} (${cnt[v]||0} DPSKs)</option>`
+    }).join('');
+    dpskVlan.dataset.cust=JSON.stringify(cust);
+    if(prev) dpskVlan.value=prev;
+    }
 
-    const licensee =
-        prompt("Licensee");
+function suggestDpskUser(v){
+    let mine=(CACHE_dpskUsers[v]||[]);
+    if(mine.length) return mine[0].replace(/_\\d+$/,'');
+    let cust=JSON.parse(dpskVlan.dataset.cust||'{}')[v]||'';
+    return cust.toLowerCase().replace(/\\b(llc|inc|corp|co)\\b/g,'').replace(/[^a-z0-9]/g,'');
+    }
 
-    if (!licensee) return;
+let CACHE_dpskUsers={};
+async function dpskVlanChanged(){
+    let v=dpskVlan.value;
+    dpskCreateResult.innerHTML='';
+    if(!v){ dpskVlanInfo.textContent=''; return; }
+    if(!CACHE_dpskUsers[v]){
+        let rows=await j('/api/dpsks/'+v);
+        CACHE_dpskUsers[v]=Array.isArray(rows)?rows.map(r=>r.username):[];
+    }
+    let users=CACHE_dpskUsers[v];
+    dpskUser.value=suggestDpskUser(v);
+    dpskVlanInfo.textContent=users.length?`Existing on VLAN ${v}: ${users.slice(0,8).join(', ')}${users.length>8?' …':''}`:`No DPSKs on VLAN ${v} yet.`;
+    }
 
-    const quantity =
-        Number(prompt("Number of DPSKs", "1"));
+async function selectDpskVlan(v){
+    if(!dpskVlan.options.length) await loadDpskCreateOptions();
+    dpskVlan.value=String(v);
+    await dpskVlanChanged();
+    dpskCreateCard.scrollIntoView({behavior:'smooth',block:'start'});
+    dpskUser.focus();
+    }
 
-    if (!quantity || quantity < 1) return;
-
-    const result = await fetch(
-        "/api/dpsks",
-        {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json"
-            },
-            body: JSON.stringify({
-                vlan: vlan,
-                licensee: licensee,
-                quantity: quantity,
-                group_enabled: true
-            })
-        }
-    );
-
-    alert(await result.text());
-
+async function createDpskFromForm(){
+    let v=Number(dpskVlan.value), qty=Number(dpskQty.value), user=dpskUser.value.trim();
+    if(!v){ alert('Select a VLAN'); return; }
+    if(!user){ alert('Enter a username'); return; }
+    if(!qty||qty<1||qty>50){ alert('Quantity must be 1-50'); return; }
+    if(!confirm(`Create ${qty} DPSK(s) named "${user}" on VLAN ${v} in SmartZone?`)) return;
+    dpskCreateResult.innerHTML='<p>Creating...</p>';
+    let r=await j('/api/dpsks',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({vlan:v,licensee:user,quantity:qty,group_enabled:dpskGroup.checked})});
+    if(r.detail||r.error){ dpskCreateResult.innerHTML=`<div class="dangerbox">${esc(typeof r.detail==='string'?r.detail:JSON.stringify(r.detail||r.error))}</div>`; return; }
+    let h='';
+    if(r.created&&r.created.length) h+=`<div class="warnbox" style="background:#dcfce7;border-color:#16a34a;color:#166534">Created ${r.created.length} DPSK(s) on VLAN ${r.vlan}</div>`+table(r.created);
+    (r.errors||[]).forEach(e=>{ h+=`<div class="dangerbox">${esc(e)}</div>` });
+    dpskCreateResult.innerHTML=h;
+    delete CACHE_dpskUsers[v];
     await loadDpskSummary();
-    await loadDpskVlan(vlan);
-}
-	
+    await loadDpskVlan(v);
+    loadCustomers();
+    loadDashboard();
+    }
+
+let fgByVlan={};
 async function loadDropdowns(){
-	  let d=await j('/api/dropdowns');
-	  booth.innerHTML='<option value="">-- booth --</option>'+d.booths.map(x=>`<option value="${esc(x.booth_group)}">${esc(x.booth_group)} (${x.status})</option>`).join('');vlan.innerHTML='<option value="">-- vlan --</option>'+d.vlans.map(x=>`<option value="${x.vlan_id}">${x.vlan_id} (${x.status})</option>`).join('');subnet.innerHTML='<option value="">-- subnet --</option>'+d.subnets.map(x=>`<option value="${x.cidr}">${x.cidr} gw ${x.gateway} (${x.status})</option>`).join('');fgif.innerHTML='<option value="">-- FortiGate interface --</option>'+d.fg_interfaces.map(x=>`<option value="${esc(x.name)}">${esc(x.name)}${x.vlan_id?` (${x.vlan_id})`:''}</option>`).join('');opif.innerHTML=fgif.innerHTML}
+    let d=await j('/api/dropdowns');
+    fgByVlan={};
+    d.fg_interfaces.forEach(x=>{ if(x.vlan_id){ (fgByVlan[x.vlan_id]=fgByVlan[x.vlan_id]||[]).push(x) } });
+    booth.innerHTML='<option value="">-- booth --</option>'+d.booths.map(x=>`<option value="${esc(x.booth_group)}">${esc(x.booth_group)} (${x.status})</option>`).join('');
+    vlan.innerHTML='<option value="">-- vlan --</option>'+d.vlans.map(x=>{
+        let f=fgByVlan[x.vlan_id];
+        let lbl=f?f.map(i=>i.name+((i.interface_status||'').toLowerCase()==='up'?'':' [DOWN]')).join(', '):'no FG interface';
+        return `<option value="${x.vlan_id}">${x.vlan_id} — ${esc(lbl)} (${x.status})</option>`
+    }).join('');
+    opif.innerHTML='<option value="">-- FortiGate interface --</option>'+d.fg_interfaces.map(x=>`<option value="${esc(x.name)}">${esc(x.name)}${x.vlan_id?` (${x.vlan_id})`:''}</option>`).join('');
+}
 
     async function loadCustomers(){
     currentCustomers=await j('/api/customers');
-    customers.innerHTML=table(currentCustomers,true)
+    filterCustomers()
     }
-
-    function filterCustomers(){
-
-        const search =
-            customerSearch.value.toLowerCase().trim();
-
-        if(!search){
-            customers.innerHTML =
-                table(currentCustomers,true);
-            return;
-        }
-
-    const filtered =
-        currentCustomers.filter(x =>
-            JSON.stringify(x)
-                .toLowerCase()
-                .includes(search)
-        );
-
-    customers.innerHTML =
-        table(filtered,true);
-}
  
  
 async function loadObjects(){
@@ -879,32 +1006,50 @@ function setSelect(sel,val){
     if(sel.value!==s&&s){let opt=document.createElement('option');opt.value=s;opt.textContent=s+' (current)';sel.appendChild(opt);sel.value=s}
     }
 
+function applyVlan(savedIface){
+    let v=vlan.value;
+    let list=v?(fgByVlan[v]||[]):[];
+    let f=list.find(x=>x.name===savedIface)||list[0];
+    fgif.value=f?f.name:'';
+    subnet.value=f?(f.cidr||''):'';
+    gateway.value=f?(f.gateway||''):'';
+    ifstatus.value=f?(f.interface_status||'unknown'):'';
+    ifpolicy.value=f?(f.policy_id?`${f.policy_id} (${f.policy_status})`:'none'):'';
+    let down=!!f&&(f.interface_status||'').toLowerCase()!=='up';
+    [fgif,ifstatus].forEach(el=>el.classList.toggle('down',down));
+    let msgs=[];
+    if(v&&!f) msgs.push(['warnbox',`No FortiGate interface found for VLAN ${v}. Interface and subnet will be saved empty. If it was just created, run Refresh FortiGate first.`]);
+    if(list.length>1) msgs.push(['warnbox',`VLAN ${v} is on several FortiGate interfaces: ${list.map(x=>x.name).join(', ')}. Using ${f.name}.`]);
+    if(down) msgs.push(['dangerbox',`Interface ${f.name} is DOWN on the FortiGate.`]);
+    if(f&&!f.cidr) msgs.push(['warnbox',`Interface ${f.name} has no IP/subnet on the FortiGate.`]);
+    if(f&&!f.policy_id) msgs.push(['warnbox',`Interface ${f.name} has no SD-WAN internet policy.`]);
+    if(savedIface&&f&&savedIface!==f.name) msgs.push(['warnbox',`Saved interface was ${savedIface}; saving will change it to ${f.name}.`]);
+    vlanWarning.innerHTML=msgs.map(([c,t])=>`<div class="${c}">${esc(t)}</div>`).join('');
+    }
+
 function editRow(id){
     let r=currentCustomers.find(x=>x.id===id);
-    if(!r)return;cid.value=r.id;licensee.value=r.licensee||'';
-    legal.value=r.legal_name||'';
+    if(!r)return;
+    clearForm();
+    cid.value=r.id;licensee.value=r.licensee||'';
+    legal.value=r._legal_name||'';
     setSelect(booth,r.booth_group);
     setSelect(vlan,r.vlan_id);
-    setSelect(subnet,r.subnet_cidr);
-    setSelect(fgif,r.fortigate_interface);notes.value=r.notes||'';
-    editCustomerCard.style.display='';
+    notes.value=r._notes||'';
+    applyVlan(r.fortigate_interface);
+    showTab('customerEditTab');
     window.scrollTo({top:0,behavior:'smooth'})
     }
 
 function clearForm(){
-    cid.value='';
-    licensee.value='';
-    legal.value='';
-    booth.value='';
-    vlan.value='';
-    subnet.value='';
-    fgif.value='';
-    notes.value=''
+    [cid,licensee,legal,booth,vlan,subnet,fgif,gateway,ifstatus,ifpolicy,notes].forEach(el=>el.value='');
+    [fgif,ifstatus].forEach(el=>el.classList.remove('down'));
+    vlanWarning.innerHTML='';
     }
 
 function cancelEdit(){
     clearForm();
-    editCustomerCard.style.display='none';
+    showTab('customersTab');
     }
 
 async function saveCustomer(){
@@ -944,6 +1089,7 @@ function showTab(tabName){
     const tabs = [
         'dashboardTab',
         'customersTab',
+        'customerEditTab',
         'boothsTab',
         'subnetsTab',
         'fortigateTab',
@@ -978,25 +1124,64 @@ function showTab(tabName){
 }
 
 function filterCustomers(){
-
-    const search =
-      customerSearch.value.toLowerCase();
-
-    const filtered =
-      currentCustomers.filter(
-        x => JSON.stringify(x)
-             .toLowerCase()
-             .includes(search)
-      );
-
-    customers.innerHTML =
-      table(filtered,true);
+    const search = customerSearch.value.toLowerCase().trim();
+    const fd = fDpsk.value, fs = fSwitch.value, ff = fFg.value;
+    const filtered = (currentCustomers||[]).filter(x => {
+        if (search && !JSON.stringify(x).toLowerCase().includes(search)) return false;
+        if (fd === 'none' && x.dpsk_count > 0) return false;
+        if (fs === 'unassigned' && x.physical_status !== 'No Match') return false;
+        if (fs === 'down' && x.physical_status !== 'Down') return false;
+        if (ff === 'unassigned' && x.fortigate_interface) return false;
+        if (ff === 'inactive' && !(x.fortigate_interface && x._fg_status !== 'up')) return false;
+        return true;
+    });
+    const active = search || fd || fs || ff;
+    customerCount.textContent = active
+        ? `Showing ${filtered.length} of ${(currentCustomers||[]).length}`
+        : `${(currentCustomers||[]).length} customers`;
+    filteredCustomers = filtered;
+    customers.innerHTML = table(filtered,true);
 }
 
+let filteredCustomers = [];
+function customerFilterText(){
+    const parts = [];
+    if (customerSearch.value.trim()) parts.push(`Search: "${customerSearch.value.trim()}"`);
+    [fDpsk, fSwitch, fFg].forEach(sel => { if (sel.value) parts.push(sel.options[sel.selectedIndex].text); });
+    return parts.length ? parts.join('; ') : 'No filter (all customers)';
+}
+async function exportCustomers(){
+    if (!filteredCustomers.length) { alert('No customers to export'); return; }
+    const r = await fetch('/api/customers/export.xlsx', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ids: filteredCustomers.map(x => x.id), filters: customerFilterText()})
+    });
+    if (!r.ok) { alert('Export failed: ' + await r.text()); return; }
+    const url = URL.createObjectURL(await r.blob());
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `customers_${new Date().toISOString().slice(0,10)}.xlsx`;
+    document.body.appendChild(a); a.click(); a.remove();
+    URL.revokeObjectURL(url);
+}
+
+function clearCustomerFilters(){
+    customerSearch.value=''; fDpsk.value=''; fSwitch.value=''; fFg.value='';
+    filterCustomers();
+}
+
+let boothRows=[];
 async function loadBooths(){
     let o = await j('/api/objects');
-    boothsView.innerHTML =
-        table(o.booths);
+    boothRows = o.booths || [];
+    renderBooths();
+}
+function renderBooths(){
+    let f = fBooth.value;
+    let rows = f ? boothRows.filter(b => b.status === f) : boothRows;
+    boothCount.textContent = f ? `Showing ${rows.length} of ${boothRows.length}` : `${boothRows.length} booths`;
+    boothsView.innerHTML = table(rows);
 }
 
 async function loadSubnets(){
@@ -1117,7 +1302,7 @@ def dropdowns():
       AND vlan_id <> 900
     ORDER BY vlan_id
     '''
-),'subnets':db.rows('SELECT cidr,gateway,status FROM subnets ORDER BY cidr'),'fg_interfaces':db.rows('SELECT name,vlan_id FROM fortigate_interfaces ORDER BY name')}
+),'subnets':db.rows('SELECT cidr,gateway,status FROM subnets ORDER BY cidr'),'fg_interfaces':db.rows('SELECT name,vlan_id,cidr,gateway,interface_status,policy_id,policy_status FROM fortigate_interfaces ORDER BY name')}
 @app.get('/api/objects')
 def objects():
     refresh_statuses(); return {'booths':db.rows("SELECT b.booth_group,b.status,GROUP_CONCAT(c.licensee SEPARATOR ', ') AS used_by FROM booths b LEFT JOIN customers c ON c.booth_group=b.booth_group AND c.status='active' GROUP BY b.booth_group,b.status ORDER BY b.booth_group"),'vlans':db.rows("SELECT v.vlan_id,v.status,GROUP_CONCAT(c.licensee SEPARATOR ', ') AS used_by FROM vlans v LEFT JOIN customers c ON c.vlan_id=v.vlan_id AND c.status='active' GROUP BY v.vlan_id,v.status ORDER BY v.vlan_id"),'subnets':db.rows("SELECT s.cidr,s.gateway,s.mask,s.status,GROUP_CONCAT(c.licensee SEPARATOR ', ') AS used_by FROM subnets s LEFT JOIN customers c ON c.subnet_cidr=s.cidr AND c.status='active' GROUP BY s.cidr,s.gateway,s.mask,s.status ORDER BY s.cidr")}
@@ -1132,6 +1317,76 @@ def dpsk_refresh():
     return {
         "records": refresh_dpsk_cache()
     }
+
+
+def next_dpsk_usernames(base, quantity, existing):
+    """One DPSK keeps the plain name if free; otherwise name_0, name_1, ... skipping names in use."""
+    existing = {e.lower() for e in existing}
+    if quantity == 1 and base.lower() not in existing:
+        return [base]
+    names, n = [], 0
+    while len(names) < quantity:
+        cand = f"{base}_{n}"
+        if cand.lower() not in existing:
+            names.append(cand)
+        n += 1
+    return names
+
+
+@app.post("/api/dpsks")
+def dpsk_create(p: DpskCreatePayload):
+    if not 1 <= p.vlan <= 4094:
+        raise HTTPException(status_code=400, detail="VLAN must be between 1 and 4094")
+    if not 1 <= p.quantity <= 50:
+        raise HTTPException(status_code=400, detail="Quantity must be between 1 and 50")
+    base = sanitize_username(p.licensee or "")
+    if not base:
+        raise HTTPException(status_code=400, detail="Username is required")
+
+    existing = [d.get("username") or "" for d in CACHE.get("smartzone_dpsks", [])]
+    before_ids = {d.get("id") for d in CACHE.get("smartzone_dpsks", [])}
+    names = next_dpsk_usernames(base, p.quantity, existing)
+
+    sz = SmartZoneClient()
+    try:
+        sz.login()
+        sz.resolve_ids()
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"SmartZone login failed: {e}")
+
+    submitted, errors = [], []
+    for name in names:
+        try:
+            create_smartzone_dpsk(
+                sz.session, sz.base_url, "v11_0", sz.zone_id, sz.wlan_id,
+                p.vlan, name, group_enabled=p.group_enabled,
+            )
+            submitted.append(name)
+        except Exception as e:
+            errors.append(f"{name}: {e}")
+            break
+
+    # SmartZone generates the passphrases: reload the list and report the new entries.
+    created = []
+    try:
+        refresh_dpsk_cache()
+        created = [
+            {"username": d.get("username"), "passphrase": d.get("passphrase"),
+             "vlan": d.get("vlan"), "created": d.get("created")}
+            for d in CACHE.get("smartzone_dpsks", [])
+            if d.get("id") not in before_ids
+        ]
+    except Exception as e:
+        errors.append(f"Created {len(submitted)}, but DPSK list refresh failed: {e}")
+
+    # passphrases are not written to the audit log
+    db.audit(
+        "dpsk_create", str(p.vlan),
+        json.dumps({"requested": p.quantity, "submitted": submitted,
+                    "usernames": [c["username"] for c in created]}),
+        "ok" if not errors else "; ".join(errors)[:1000],
+    )
+    return {"vlan": p.vlan, "created": created, "errors": errors}
 
 @app.get("/api/dpsks/{vlan}")
 def api_dpsk_vlan(vlan: int):
@@ -1326,10 +1581,29 @@ def customers():
             )            
     
     
-    fg_vlans = {
-        r["name"]: r["vlan_id"]
-        for r in db.rows("SELECT name, vlan_id FROM fortigate_interfaces")
+    fg_cache = {
+        r["name"]: r
+        for r in db.rows("SELECT name, vlan_id, interface_status FROM fortigate_interfaces")
     }
+    fg_vlans = {n: r["vlan_id"] for n, r in fg_cache.items()}
+    fg_by_vlan = {}
+    for n, r in sorted(fg_cache.items()):
+        if r["vlan_id"]:
+            fg_by_vlan.setdefault(r["vlan_id"], n)
+
+    def fg_from_vlan(row):
+        """Interface the customer's VLAN maps to, when none is saved."""
+        if row["fortigate_interface"] or not row["vlan_id"]:
+            return None
+        return fg_by_vlan.get(row["vlan_id"])
+
+    def fg_status(iface):
+        if not iface:
+            return ""
+        r = fg_cache.get(iface)
+        if not r:
+            return "missing"
+        return (r["interface_status"] or "").lower() or "unknown"
 
     final_rows = []
 
@@ -1355,6 +1629,12 @@ def customers():
                 row["fortigate_interface"],
             "_fg_vlan":
                 fg_vlans.get(row["fortigate_interface"] or "") or None,
+            "_fg_status":
+                fg_status(row["fortigate_interface"]),
+            "_fg_from_vlan":
+                fg_from_vlan(row),
+            "_legal_name": row["legal_name"],
+            "_notes": row["notes"],
 
             "status": row["status"]
         })
@@ -1820,6 +2100,73 @@ def fg_toggle(p:TogglePayload):
     if p.policy_id: plans.append(action_plan('policy',p.interface_name,p.policy_id,p.enable))
     res=[apply_or_dry_run(x) if p.apply else {'applied':False,'mode':'dry-run','plan':x} for x in plans]
     db.audit('fg_toggle',p.interface_name,p.model_dump_json(),json.dumps(res)); return {'results':res}
+
+class CustomerExportPayload(BaseModel):
+    ids: list[int]
+    filters: str | None = None
+
+
+CUSTOMER_EXPORT_COLUMNS = [
+    ("id", "ID"),
+    ("licensee", "Licensee"),
+    ("_legal_name", "Legal name"),
+    ("booth_group", "Booth group"),
+    ("vlan_id", "VLAN"),
+    ("subnet_cidr", "Subnet"),
+    ("fortigate_interface", "FortiGate interface"),
+    ("_fg_vlan", "FortiGate VLAN"),
+    ("_fg_status", "FortiGate interface status"),
+    ("_fg_from_vlan", "FortiGate interface from VLAN (not saved)"),
+    ("dpsk_count", "DPSKs"),
+    ("dhcp_count", "DHCP leases"),
+    ("ruckus_switch", "Switch"),
+    ("ruckus_port", "Switch port"),
+    ("physical_status", "Port status"),
+    ("status", "Customer status"),
+    ("_notes", "Notes"),
+]
+
+
+@app.post('/api/customers/export.xlsx')
+def customers_export(p: CustomerExportPayload):
+    import io, datetime
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+
+    by_id = {r["id"]: r for r in customers()}
+    rows = [by_id[i] for i in p.ids if i in by_id]
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Customers"
+    ws.append([h for _, h in CUSTOMER_EXPORT_COLUMNS])
+    for c in ws[1]:
+        c.font = Font(bold=True, color="FFFFFF")
+        c.fill = PatternFill("solid", fgColor="1E3A8A")
+    for r in rows:
+        ws.append([r.get(k) if r.get(k) != "" else None for k, _ in CUSTOMER_EXPORT_COLUMNS])
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = ws.dimensions
+    for col in ws.columns:
+        width = max(len(str(c.value)) if c.value is not None else 0 for c in col)
+        ws.column_dimensions[col[0].column_letter].width = min(max(width + 2, 8), 50)
+
+    info = wb.create_sheet("Export info")
+    info.append(["Exported", datetime.datetime.now().strftime("%Y-%m-%d %H:%M")])
+    info.append(["Filters", p.filters or ""])
+    info.append(["Rows", len(rows)])
+    info.column_dimensions["A"].width = 12
+    info.column_dimensions["B"].width = 80
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        headers={'Content-Disposition': 'attachment; filename=customers.xlsx'},
+    )
+
 
 @app.get('/api/report.xlsx')
 def report_xlsx():

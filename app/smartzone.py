@@ -151,7 +151,7 @@ def create_smartzone_dpsk(
     wlan_id,
     vlan,
     username,
-    passphrase,
+    passphrase=None,
     group_enabled=True,
     service_ticket=None,
 ):
@@ -162,13 +162,15 @@ def create_smartzone_dpsk(
         f"/dpsk/batchGenUnbound"
     )
 
+    # batchGenUnbound rejects "passphrase"; SmartZone generates it.
     payload = {
         "amount": 1,
         "userName": username,
-        "passphrase": passphrase,
         "vlanId": int(vlan),
         "groupDpsk": bool(group_enabled),
     }
+    if passphrase:
+        payload["passphrase"] = passphrase
 
     params = {}
 
