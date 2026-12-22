@@ -5,7 +5,7 @@ from pydantic import BaseModel
 from . import db
 from .pools import initialize_pools, refresh_statuses
 from .importer import import_excel
-from .fortigate import refresh_fortigate_cache, action_plan, FortiGateClient, apply_or_dry_run, FortiGateError, collect_fortigate_dhcp_cache
+from .fortigate import refresh_fortigate_cache, action_plan, FortiGateClient, apply_or_dry_run, FortiGateError, collect_fortigate_dhcp_cache, internet_policy_map
 from .reports import build_report
 from .ruckus import collect_ruckus_cache
 # main.py
@@ -799,7 +799,7 @@ async function createDpsk(vlan) {
 	
 async function loadDropdowns(){
 	  let d=await j('/api/dropdowns');
-	  booth.innerHTML='<option value="">-- booth --</option>'+d.booths.map(x=>`<option value="${esc(x.booth_group)}">${esc(x.booth_group)} (${x.status})</option>`).join('');vlan.innerHTML='<option value="">-- vlan --</option>'+d.vlans.map(x=>`<option value="${x.vlan_id}">${x.vlan_id} (${x.status})</option>`).join('');subnet.innerHTML='<option value="">-- subnet --</option>'+d.subnets.map(x=>`<option value="${x.cidr}">${x.cidr} gw ${x.gateway} (${x.status})</option>`).join('');fgif.innerHTML='<option value="">-- FortiGate interface --</option>'+d.fg_interfaces.map(x=>`<option value="${esc(x.name)}">${esc(x.name)}</option>`).join('');opif.innerHTML=fgif.innerHTML}
+	  booth.innerHTML='<option value="">-- booth --</option>'+d.booths.map(x=>`<option value="${esc(x.booth_group)}">${esc(x.booth_group)} (${x.status})</option>`).join('');vlan.innerHTML='<option value="">-- vlan --</option>'+d.vlans.map(x=>`<option value="${x.vlan_id}">${x.vlan_id} (${x.status})</option>`).join('');subnet.innerHTML='<option value="">-- subnet --</option>'+d.subnets.map(x=>`<option value="${x.cidr}">${x.cidr} gw ${x.gateway} (${x.status})</option>`).join('');fgif.innerHTML='<option value="">-- FortiGate interface --</option>'+d.fg_interfaces.map(x=>`<option value="${esc(x.name)}">${esc(x.name)}${x.vlan_id?` (${x.vlan_id})`:''}</option>`).join('');opif.innerHTML=fgif.innerHTML}
 
     async function loadCustomers(){
     currentCustomers=await j('/api/customers');
@@ -1110,7 +1110,7 @@ def dropdowns():
       AND vlan_id <> 900
     ORDER BY vlan_id
     '''
-),'subnets':db.rows('SELECT cidr,gateway,status FROM subnets ORDER BY cidr'),'fg_interfaces':db.rows('SELECT name FROM fortigate_interfaces ORDER BY name')}
+),'subnets':db.rows('SELECT cidr,gateway,status FROM subnets ORDER BY cidr'),'fg_interfaces':db.rows('SELECT name,vlan_id FROM fortigate_interfaces ORDER BY name')}
 @app.get('/api/objects')
 def objects():
     refresh_statuses(); return {'booths':db.rows("SELECT b.booth_group,b.status,GROUP_CONCAT(c.licensee SEPARATOR ', ') AS used_by FROM booths b LEFT JOIN customers c ON c.booth_group=b.booth_group AND c.status='active' GROUP BY b.booth_group,b.status ORDER BY b.booth_group"),'vlans':db.rows("SELECT v.vlan_id,v.status,GROUP_CONCAT(c.licensee SEPARATOR ', ') AS used_by FROM vlans v LEFT JOIN customers c ON c.vlan_id=v.vlan_id AND c.status='active' GROUP BY v.vlan_id,v.status ORDER BY v.vlan_id"),'subnets':db.rows("SELECT s.cidr,s.gateway,s.mask,s.status,GROUP_CONCAT(c.licensee SEPARATOR ', ') AS used_by FROM subnets s LEFT JOIN customers c ON c.subnet_cidr=s.cidr AND c.status='active' GROUP BY s.cidr,s.gateway,s.mask,s.status ORDER BY s.cidr")}
@@ -1445,26 +1445,15 @@ def reconciliation():
     
     fg = FortiGateClient()
     policies = fg.get_policies().get("results", [])
-    policy_map = {}
+    policy_map = internet_policy_map(policies)
 
-    for p in policies:
-        dst = [
-            x.get("name","").lower()
-            for x in p.get("dstintf", [])
-        ]
-        if "virtual-wan-link" not in dst:
-            continue
+    def _policy_fields(ps):
+        return {
+            "internet_policy_count": len(ps),
+            "internet_policy_ids": ",".join(str(p.get("policyid")) for p in ps),
+            "internet_policy_status": ",".join(p.get("status") or "" for p in ps),
+        }
 
-        for src in p.get("srcintf", []):
-            iface = src.get("name")
-            if not iface:
-                continue
-            policy_map.setdefault(iface, []).append({
-                "policyid": p.get("policyid"),
-                "name": p.get("name"),
-                "status": p.get("status")
-            })
-        
     findings = []
 
     counts = {
@@ -1675,7 +1664,8 @@ def reconciliation():
                 "policy_name": fg.get("policy_name"),
                 "policy_status": fg.get("policy_status"),
                 "reconciliation_status": "INFRASTRUCTURE",
-                "details": "Reserved non-customer VLAN"
+                "details": "Reserved non-customer VLAN",
+                **_policy_fields(policy_map.get(name, [])),
             })
 
             continue
@@ -1698,7 +1688,8 @@ def reconciliation():
                 "policy_name": fg.get("policy_name"),
                 "policy_status": fg.get("policy_status"),
                 "reconciliation_status": "UNASSIGNED_INTERFACE",
-                "details": "Customer-facing interface not assigned"
+                "details": "Customer-facing interface not assigned",
+                **_policy_fields(policy_map.get(name, [])),
             })
 
     return {
@@ -1732,63 +1723,44 @@ def fg_report():
     fg = FortiGateClient()
     policies = fg.get_policies().get("results", [])
     
-    policy_map = {}
-    for p in policies:
-        dst = [
-            x.get("name","").lower()
-            for x in p.get("dstintf", [])
-        ]
-        if "virtual-wan-link" not in dst:
-            continue
-        for src in p.get("srcintf", []):
-            iface = src.get("name")
-            if not iface:
-                continue
-            policy_map.setdefault(
-                iface,
-                []
-            ).append({
-                "policyid": p.get("policyid"),
-                "name": p.get("name"),
-                "status": p.get("status")
-            })
-            
-        for r in rows:
-            iface = r.get("interface_name")
-            internet_policies = policy_map.get(
-                iface,
-                []
-            )
-            iface_status = (
-                r.get("interface_status") or ""
-            ).lower()
+    policy_map = internet_policy_map(policies)
 
-            if not internet_policies:
-                if iface_status == "up":
-                    result = "NO INTERNET POLICY"
-                else:
-                    result = "INTERFACE DOWN"
-            elif any(
-                p["status"] != "enable"
-                for p in internet_policies
-            ):
-                if iface_status == "up":
-                        result = "POLICY DISABLED"
-                else:
-                        result = "INTERFACE DOWN"
+    for r in rows:
+        iface = r.get("interface_name")
+        internet_policies = policy_map.get(
+            iface,
+            []
+        )
+        iface_status = (
+            r.get("interface_status") or ""
+        ).lower()
+
+        if not internet_policies:
+            if iface_status == "up":
+                result = "NO INTERNET POLICY"
             else:
-                if iface_status == "up":
-                    result = "OK"
-                else:
+                result = "INTERFACE DOWN"
+        elif any(
+            p["status"] != "enable"
+            for p in internet_policies
+        ):
+            if iface_status == "up":
+                    result = "POLICY DISABLED"
+            else:
                     result = "INTERFACE DOWN"
+        else:
+            if iface_status == "up":
+                result = "OK"
+            else:
+                result = "INTERFACE DOWN"
 
-            r["internet_policy_ids"] = ",".join(
-                str(p["policyid"])
-                for p in internet_policies
-            )
+        r["internet_policy_ids"] = ",".join(
+            str(p["policyid"])
+            for p in internet_policies
+        )
 
 
-            r["internet_policy_result"] = result
+        r["internet_policy_result"] = result
 
     return rows
 

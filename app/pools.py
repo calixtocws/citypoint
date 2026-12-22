@@ -8,9 +8,13 @@ def generated_subnets():
     for third in range(106,111):
         for fourth in range(0,225,32): out.append(f"10.10.{third}.{fourth}/27")
     return out
+def sync_vlans_from_fortigate():
+    """Add every VLAN ID seen on cached FortiGate interfaces to the VLAN pool."""
+    db.execute("INSERT IGNORE INTO vlans(vlan_id,status) SELECT DISTINCT vlan_id,'available' FROM fortigate_interfaces WHERE vlan_id IS NOT NULL AND vlan_id>0")
 def initialize_pools():
     for vlan in list(range(190,200))+list(range(300,351)):
         db.execute("INSERT IGNORE INTO vlans(vlan_id,status) VALUES (?, 'available')", (vlan,))
+    sync_vlans_from_fortigate()
     for cidr in generated_subnets():
         db.execute("INSERT IGNORE INTO subnets(cidr,gateway,mask,status) VALUES (?, ?, ?, 'available')", (cidr, first_usable(cidr), mask(cidr)))
 def refresh_statuses():

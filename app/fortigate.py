@@ -26,18 +26,31 @@ def ip_to_cidr(ip_raw):
         net=ipaddress.ip_network(f"{parts[0]}/{parts[1]}", strict=False); return (str(net), parts[0])
     except Exception: return (None, parts[0])
 def names(obj): return [x.get('name') for x in obj if isinstance(x,dict)] if isinstance(obj,list) else []
-def refresh_fortigate_cache():
-    c=FortiGateClient(); ifaces=results(c.get_interfaces()); policies=results(c.get_policies()); bysrc={}; sdwan=config.FORTIGATE_SDWAN_INTERFACE.lower()
+# FortiOS names the SD-WAN zone "virtual-wan-link" (older/most builds) or "sd-wan"; accept both plus the configured name.
+SDWAN_NAMES={'virtual-wan-link','sd-wan',(config.FORTIGATE_SDWAN_INTERFACE or '').lower()}-{''}
+def is_sdwan_policy(p): return any(str(x).lower() in SDWAN_NAMES for x in names(p.get('dstintf')))
+def internet_policy_map(policies):
+    """srcintf name -> list of {policyid,name,status} for policies going to SD-WAN."""
+    out={}
     for p in policies:
-        if sdwan not in [str(x).lower() for x in names(p.get('dstintf'))]: continue
-        for src in names(p.get('srcintf')): bysrc[src]=p
+        if not is_sdwan_policy(p): continue
+        for src in names(p.get('srcintf')):
+            if src: out.setdefault(src,[]).append({'policyid':p.get('policyid'),'name':p.get('name') or '','status':p.get('status') or ''})
+    return out
+def refresh_fortigate_cache():
+    c=FortiGateClient(); ifaces=results(c.get_interfaces()); bysrc=internet_policy_map(results(c.get_policies()))
     db.execute('DELETE FROM fortigate_interfaces')
     for i in ifaces:
         name=i.get('name')
         if not name: continue
-        cidr,gw=ip_to_cidr(i.get('ip')); p=bysrc.get(name,{})
-        db.execute("REPLACE INTO fortigate_interfaces(name,vlan_id,cidr,gateway,ip_raw,policy_id,policy_name,policy_status,interface_status,raw_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (name,i.get('vlanid'),cidr,gw,i.get('ip'),str(p.get('policyid','')),p.get('name',''),p.get('status',''),i.get('status',''),json.dumps(i)))
-    return {'interfaces':len(ifaces),'sdwan_policies':len(bysrc)}
+        cidr,gw=ip_to_cidr(i.get('ip')); ps=bysrc.get(name,[])
+        pid=','.join(str(p['policyid']) for p in ps)[:64]
+        pname=', '.join(p['name'] for p in ps)[:255]
+        pstatus=','.join(p['status'] for p in ps)[:64]
+        db.execute("REPLACE INTO fortigate_interfaces(name,vlan_id,cidr,gateway,ip_raw,policy_id,policy_name,policy_status,interface_status,raw_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (name,i.get('vlanid'),cidr,gw,i.get('ip'),pid,pname,pstatus,i.get('status',''),json.dumps(i)))
+    from .pools import sync_vlans_from_fortigate, refresh_statuses
+    sync_vlans_from_fortigate(); refresh_statuses()
+    return {'interfaces':len(ifaces),'sdwan_policies':sum(len(v) for v in bysrc.values())}
 def collect_fortigate_dhcp_cache():
     c=FortiGateClient(); leases=results(c.get_dhcp_leases())
     return [{
